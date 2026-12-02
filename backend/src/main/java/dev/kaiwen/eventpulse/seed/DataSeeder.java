@@ -36,7 +36,7 @@ public class DataSeeder implements CommandLineRunner {
     private int runSeed() {
         try {
             boolean seeded = seederService.seed();
-            log.info("Seeder 结束：{}", seeded ? "本次完成播种" : "数据已存在，未重复播种");
+            log.info("Seeder 结束：{}", seeded ? "本次写入了演示数据（播种或日期刷新）" : "数据已存在，未重复播种");
             return 0;
         }
         catch (Exception e) {
