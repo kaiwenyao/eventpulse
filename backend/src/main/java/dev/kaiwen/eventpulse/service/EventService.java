@@ -17,6 +17,7 @@ import dev.kaiwen.eventpulse.dto.EventDtos.EventVo;
 import dev.kaiwen.eventpulse.entity.Event;
 import dev.kaiwen.eventpulse.exception.BusinessException;
 import dev.kaiwen.eventpulse.repository.EventRepository;
+import dev.kaiwen.eventpulse.storage.ThumbnailKeys;
 
 @Service
 public class EventService {
@@ -160,6 +161,8 @@ public class EventService {
                 event.getStartsAt(),
                 event.getEndsAt(),
                 event.getCoverUrl(),
+                // 纯字符串推导（不查库）：发现页卡片只下载缩略图，详情页再用 coverUrl 加载原图。
+                ThumbnailKeys.thumbUrl(event.getCoverUrl()).orElse(null),
                 event.getSalesStartAt(),
                 event.getSalesEndAt(),
                 event.getMaxQuantityPerBooking() <= 0 ? 10 : event.getMaxQuantityPerBooking(),

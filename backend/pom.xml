@@ -22,6 +22,7 @@
     <jjwt.version>0.12.6</jjwt.version>
     <testcontainers.version>2.0.5</testcontainers.version>
     <awssdk.version>2.46.7</awssdk.version>
+    <thumbnailator.version>0.4.21</thumbnailator.version>
     <!-- 不生成 CycloneDX SBOM：starter-parent 会往 generate-resources 注入
          makeAggregateBom（每次 mvn 都要重解析一遍依赖图），且本项目没有
          消费方——镜像用普通 COPY jar 的 Dockerfile，SBOM 也无归档方。 -->
@@ -86,6 +87,14 @@
     <dependency>
       <groupId>software.amazon.awssdk</groupId>
       <artifactId>url-connection-client</artifactId>
+    </dependency>
+
+    <!-- 封面缩略图缩放：单 JAR、零传递依赖，只做「按比例缩小 + 编码」这一件事。
+         解码仍走 JDK 自带 ImageIO（因此 WebP 不生成缩略图，见 ImageThumbnails）。 -->
+    <dependency>
+      <groupId>net.coobird</groupId>
+      <artifactId>thumbnailator</artifactId>
+      <version>${thumbnailator.version}</version>
     </dependency>
 
     <dependency>

@@ -97,6 +97,36 @@ class MediaPurgeWorkerTest {
         assertThat(storage.objects).isEmpty();
     }
 
+    @Test
+    void alsoDeletesTheThumbnailObject() {
+        MediaAsset withThumb = deletedAsset(1L, "old.jpg");
+        withThumb.setThumbKey("old.thumb.jpg");
+        storage.objects.put("old.thumb.jpg", new byte[] {1});
+        when(repo.findByStatusAndDeletedAtBefore(any(), any(Instant.class), any(Pageable.class)))
+                .thenReturn(List.of(withThumb));
+
+        worker.purge();
+
+        // 缩略图对象与原图同生命周期，否则软删除清理后存储里会留下孤儿缩略图。
+        assertThat(storage.objects).doesNotContainKeys("old.jpg", "old.thumb.jpg");
+        assertThat(withThumb.getStatus()).isEqualTo("PURGED");
+    }
+
+    @Test
+    void thumbnailDeleteFailureKeepsStatusDeletedForRetry() {
+        MediaAsset withThumb = deletedAsset(1L, "old.jpg");
+        withThumb.setThumbKey("old.thumb.jpg");
+        storage.failDeleteKeys.add("old.thumb.jpg");
+        when(repo.findByStatusAndDeletedAtBefore(any(), any(Instant.class), any(Pageable.class)))
+                .thenReturn(List.of(withThumb));
+
+        worker.purge();
+
+        // 原图已删、缩略图没删掉：不能标 PURGED，下一轮重试（原图 delete 幂等）。
+        assertThat(withThumb.getStatus()).isEqualTo("DELETED");
+        verify(repo, never()).save(any(MediaAsset.class));
+    }
+
     private static MediaAsset deletedAsset(Long id, String key) {
         MediaAsset asset = new MediaAsset();
         asset.setId(id);

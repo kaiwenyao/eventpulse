@@ -3,6 +3,7 @@ import { formatMoney, formatTime } from '../api'
 import { localInputToIso } from '../lib/datetime'
 import { CategoryPill, SoldBar } from '../ui/Badges'
 import { ArrowRightIcon, ClockIcon } from '../ui/Icons'
+import { CoverImage } from '../components/CoverImage'
 import { EventFormState, publishWarnings, euroToCents } from './eventForm'
 
 /**
@@ -21,11 +22,10 @@ export function EventFormPreview({ form }: { form: EventFormState }) {
     <aside className="form-preview">
       <p className="eyebrow">{t('organiser.preview')}</p>
       <div className="ticket ticket-static">
-        <div
-          className={`ticket-cover ${form.coverUrl ? '' : 'ticket-cover-empty'}`}
-          style={form.coverUrl ? { backgroundImage: `url(${form.coverUrl})` } : undefined}
-          aria-hidden
-        />
+        <div className={`ticket-cover ${form.coverUrl ? '' : 'ticket-cover-empty'}`} aria-hidden>
+          {/* 表单里只有刚上传的原图地址：单张、非性能路径，直接用。 */}
+          <CoverImage mode="thumb" fullUrl={form.coverUrl || undefined} />
+        </div>
         <div className="ticket-main">
           <div className="ticket-head">
             <CategoryPill category={form.category || 'unknown'} />

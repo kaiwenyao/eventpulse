@@ -22,7 +22,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 /**
  * 基线迁移的验收：V1__init.sql 之后按版本号顺序追加 V2（购物车 / 钱包流水 /
  * 结算幂等键）、V3（购物车排序索引）、V4（活动分类白名单）、V5（AI 会话保留期
- * 清理索引），空库跑完之后每张实体表都在，旧版规则推荐的残留表不在，分类的
+ * 清理索引）、V6（图片缩略图字段），空库跑完之后每张实体表都在，旧版规则推荐的残留表不在，分类的
  * CHECK 约束也已生效。
  */
 @Testcontainers(disabledWithoutDocker = true)
@@ -54,6 +54,19 @@ class SchemaBaselineIT {
         }
     }
 
+    private static boolean columnExists(String table, String column) throws Exception {
+        try (Connection conn = java.sql.DriverManager.getConnection(
+                        POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                PreparedStatement ps = conn.prepareStatement(
+                        "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=? AND column_name=?")) {
+            ps.setString(1, table);
+            ps.setString(2, column);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
     @Test
     void freshDatabaseGetsEveryTableFromTheSingleBaselineMigration() throws Exception {
         // Act
@@ -64,9 +77,13 @@ class SchemaBaselineIT {
                 .migrate();
 
         // Assert
-        assertThat(result.migrationsExecuted).isEqualTo(5);
+        assertThat(result.migrationsExecuted).isEqualTo(6);
         for (String table : EXPECTED_TABLES) {
             assertThat(tableExists(table)).as(table).isTrue();
+        }
+        // V6：缩略图四列都要在，且全部可空（存量图片迁移后是「尚未生成」）。
+        for (String column : List.of("thumb_key", "thumb_url", "thumb_size_bytes", "thumb_status")) {
+            assertThat(columnExists("media_assets", column)).as(column).isTrue();
         }
         // 旧版规则推荐的专用表已随合并一起消失，不该再被建出来。
         assertThat(tableExists("recommendation_requests")).isFalse();
@@ -78,7 +95,7 @@ class SchemaBaselineIT {
      */
     @Test
     void databaseRejectsACategoryOutsideTheWhitelist() throws Exception {
-        // 迁到自己的 schema：上面那条用例断言的是「空库跑出 4 条迁移」，共用 public
+        // 迁到自己的 schema：上面那条用例断言的是「空库跑出的迁移条数」，共用 public
         // 就变成谁先跑谁赢。两条用例因此互不干扰，与执行顺序无关。
         Flyway.configure()
                 .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())

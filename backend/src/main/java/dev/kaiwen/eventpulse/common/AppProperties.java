@@ -341,6 +341,11 @@ public class AppProperties {
         private int purgeBatchSize = 50;
         private long purgeFixedDelayMs = 3600000L;
 
+        /** 存量图片的缩略图回填（worker Profile 定时任务，见 MediaThumbnailWorker）。 */
+        private boolean thumbnailEnabled = true;
+        /** 每轮最多生成的缩略图数；失败的对象跳过等下一轮。 */
+        private int thumbnailBatchSize = 20;
+
         public boolean isPurgeEnabled() {
             return purgeEnabled;
         }
@@ -371,6 +376,22 @@ public class AppProperties {
 
         public void setPurgeFixedDelayMs(long purgeFixedDelayMs) {
             this.purgeFixedDelayMs = purgeFixedDelayMs;
+        }
+
+        public boolean isThumbnailEnabled() {
+            return thumbnailEnabled;
+        }
+
+        public void setThumbnailEnabled(boolean thumbnailEnabled) {
+            this.thumbnailEnabled = thumbnailEnabled;
+        }
+
+        public int getThumbnailBatchSize() {
+            return thumbnailBatchSize;
+        }
+
+        public void setThumbnailBatchSize(int thumbnailBatchSize) {
+            this.thumbnailBatchSize = thumbnailBatchSize;
         }
     }
 

@@ -10,6 +10,7 @@ import { ClockIcon, HeartIcon, PinIcon } from '../ui/Icons'
 import { SkeletonCard } from '../ui/Skeleton'
 import { useToast } from '../ui/Toast'
 import { resolveApiError } from '../lib/apiError'
+import { CoverImage } from '../components/CoverImage'
 
 function BookingPanel({ event, onError }: { event: EventVo; onError: (msg: string) => void }) {
   const { t } = useTranslation()
@@ -119,10 +120,9 @@ export function EventDetailPage() {
 
   return (
     <article className="detail">
-      <div
-        className={`detail-cover${event.coverUrl ? '' : ' detail-cover-empty'}`}
-        style={event.coverUrl ? { backgroundImage: `url(${event.coverUrl})` } : undefined}
-      >
+      {/* 先出列表页已缓存的缩略图，原图加载完再淡入：进来就能看到封面，没有灰块空窗。 */}
+      <div className={`detail-cover${event.coverUrl ? '' : ' detail-cover-empty'}`}>
+        <CoverImage mode="progressive" thumbUrl={event.coverThumbUrl} fullUrl={event.coverUrl} />
         <div className="detail-cover-meta">
           <CategoryPill category={event.category} />
           <EventStatusBadge status={event.status} />

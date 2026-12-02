@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import userEvent from '@testing-library/user-event'
 import App from './App'
@@ -52,6 +52,44 @@ describe('discovery page design elements', () => {
     expect(screen.getAllByText('Berlin').length).toBeGreaterThan(0)
     expect(screen.getByText('1 张余票')).toBeInTheDocument()
     expect(document.querySelector('.sold-fill')).not.toBeNull()
+  })
+
+  it('loads card covers as lazy thumbnails instead of the originals', async () => {
+    apiMock.fn.mockResolvedValue([{ ...event, coverUrl: '/api/media/images/1', coverThumbUrl: '/api/media/images/1/thumb' }])
+    renderApp()
+    await waitFor(() => expect(screen.getByText('City Pulse · Indie Rock Night')).toBeInTheDocument())
+
+    // 发现页只下载缩略图，首屏外的卡片靠 loading="lazy" 不下载。
+    const cover = document.querySelector('.ticket-cover img')
+    expect(cover).toHaveAttribute('src', '/api/media/images/1/thumb')
+    expect(cover).toHaveAttribute('loading', 'lazy')
+  })
+
+  it('prefetches the original cover once the pointer stays on a card', async () => {
+    apiMock.fn.mockResolvedValue([{ ...event, coverUrl: '/api/media/images/1', coverThumbUrl: '/api/media/images/1/thumb' }])
+    renderApp()
+    const card = await screen.findByRole('link', { name: /City Pulse · Indie Rock Night/ })
+    const prefetched: string[] = []
+    vi.useFakeTimers()
+    vi.stubGlobal(
+      'Image',
+      class {
+        set src(value: string) {
+          prefetched.push(value)
+        }
+      },
+    )
+
+    try {
+      fireEvent.mouseEnter(card)
+      vi.advanceTimersByTime(199)
+      expect(prefetched).toEqual([])
+      vi.advanceTimersByTime(1)
+      expect(prefetched).toEqual(['/api/media/images/1'])
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('filters by category through the category dropdown', async () => {
@@ -118,6 +156,20 @@ describe('event detail', () => {
     apiMock.fn.mockRejectedValue(new Error('404'))
     renderApp('/events/999')
     await waitFor(() => expect(screen.getByText('活动不存在')).toBeInTheDocument())
+  })
+
+  it('shows the cover thumbnail first and layers the original on top', async () => {
+    apiMock.fn.mockResolvedValue({ ...event, coverUrl: '/api/media/images/1', coverThumbUrl: '/api/media/images/1/thumb' })
+    renderApp('/events/1')
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'City Pulse · Indie Rock Night' })).toBeInTheDocument())
+
+    // 缩略图先出（列表页已缓存），原图加载完再淡入。
+    const [thumb, full] = document.querySelectorAll('.detail-cover img')
+    expect(thumb).toHaveAttribute('src', '/api/media/images/1/thumb')
+    expect(full).toHaveAttribute('src', '/api/media/images/1')
+    expect(full).toHaveClass('cover-img-full')
+    fireEvent.load(full)
+    expect(full).toHaveClass('is-loaded')
   })
 })
 

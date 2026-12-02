@@ -111,6 +111,12 @@ eventpulse:
     purge-batch-size: ${MEDIA_PURGE_BATCH_SIZE:50}
     purge-fixed-delay-ms: ${MEDIA_PURGE_FIXED_DELAY_MS:3600000}
     purge-initial-delay-ms: ${MEDIA_PURGE_INITIAL_DELAY_MS:60000}
+    # 存量图片的缩略图回填（worker 执行）：上传时的就地生成覆盖新图，这里补齐 seeder
+    # 写行的演示封面与上线前已有的上传图。启动后很快跑第一轮，之后每小时巡一遍。
+    thumbnail-enabled: ${MEDIA_THUMBNAIL_ENABLED:true}
+    thumbnail-batch-size: ${MEDIA_THUMBNAIL_BATCH_SIZE:20}
+    thumbnail-fixed-delay-ms: ${MEDIA_THUMBNAIL_FIXED_DELAY_MS:3600000}
+    thumbnail-initial-delay-ms: ${MEDIA_THUMBNAIL_INITIAL_DELAY_MS:30000}
   ai:
     enabled: ${AI_ENABLED:true}
     service-url: ${AI_SERVICE_URL:http://localhost:8090}

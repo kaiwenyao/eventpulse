@@ -57,7 +57,7 @@ class InternalAiToolsControllerTest {
         Instant now = Instant.now();
         return new dev.kaiwen.eventpulse.dto.EventDtos.EventVo(
                 id, "Event " + id, "s", "d", "music", "Shanghai", "venue", "addr", 31.2, 121.4,
-                start, end, null, null, null, 4, null, null, 10000, 100, 40, 60, 9L,
+                start, end, null, null, null, null, 4, null, null, 10000, 100, 40, 60, 9L,
                 EventStatus.PUBLISHED, null, null, null, now, now, 1L, null, true, null);
     }
 

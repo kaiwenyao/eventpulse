@@ -65,6 +65,10 @@ public class MediaPurgeWorker {
         for (MediaAsset asset : batch) {
             try {
                 storage.delete(asset.getStorageKey());
+                // 缩略图对象与原图同生命周期：原图删成功后连带删，重试时两步都幂等。
+                if (asset.getThumbKey() != null && !asset.getThumbKey().isBlank()) {
+                    storage.delete(asset.getThumbKey());
+                }
             }
             catch (StorageException e) {
                 // 存储不可用/对象删除失败：保持 DELETED，等下一轮重试，
