@@ -45,6 +45,7 @@ class MediaServiceTest {
             }
             return asset;
         });
+        org.mockito.Mockito.when(repo.updateThumbnailIfActive(any(), any(), any(), any(), any())).thenReturn(1);
         media = new MediaService(repo, storage);
         BaseContext.setUserId(7L);
     }
@@ -290,7 +291,10 @@ class MediaServiceTest {
         assertThat(legacy.getThumbUrl()).isEqualTo("/api/media/images/7/thumb");
         assertThat(legacy.getThumbSizeBytes()).isEqualTo((long) thumb.length);
         assertThat(storage.objects.get("legacy.thumb.jpg")).isEqualTo(thumb);
-        verify(repo).save(legacy);
+        // 只回写缩略图列，不整行 save（否则会把期间的软删除覆盖回 ACTIVE）。
+        verify(repo).updateThumbnailIfActive(7L, "legacy.thumb.jpg", "/api/media/images/7/thumb",
+                (long) thumb.length, "READY");
+        verify(repo, never()).save(any());
     }
 
     @Test
@@ -323,7 +327,7 @@ class MediaServiceTest {
         assertThat(media.ensureThumbnail(legacy, new byte[] {1, 2, 3})).isEmpty();
 
         assertThat(legacy.getThumbStatus()).isEqualTo("FAILED");
-        verify(repo).save(legacy);
+        verify(repo).updateThumbnailIfActive(7L, null, null, null, "FAILED");
     }
 
     @Test
@@ -337,6 +341,7 @@ class MediaServiceTest {
         // 存储故障是瞬时的：资产行保持「尚未生成」，下一轮再来。
         assertThat(legacy.getThumbStatus()).isNull();
         verify(repo, never()).save(any());
+        verify(repo, never()).updateThumbnailIfActive(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -354,6 +359,19 @@ class MediaServiceTest {
         assertThatThrownBy(() -> media.readThumbBytes(legacy))
                 .isInstanceOf(BusinessException.class)
                 .hasMessage("Image file is missing");
+    }
+
+    @Test
+    void ensureThumbnailDoesNotResurrectAnAssetDeletedMeanwhile() throws Exception {
+        // 生成期间资产被软删除：条件 UPDATE 影响 0 行。不能整行 save 把它写回 ACTIVE，
+        // 已写的缩略图对象也要清掉（行上没记 thumb_key，清理任务删不到）。
+        MediaAsset stale = asset("legacy.jpg", "ACTIVE");
+        org.mockito.Mockito.when(repo.updateThumbnailIfActive(any(), any(), any(), any(), any())).thenReturn(0);
+
+        assertThat(media.ensureThumbnail(stale, TestImages.noise("jpg", 1200, 600))).isPresent();
+
+        verify(repo, never()).save(any());
+        assertThat(storage.objects).doesNotContainKey("legacy.thumb.jpg");
     }
 
     private static MediaAsset asset(String key, String status) {

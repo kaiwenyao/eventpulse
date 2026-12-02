@@ -41,6 +41,13 @@ public class MediaThumbnailWorker {
     private final AppProperties properties;
     private final MeterRegistry meters;
 
+    /**
+     * 上一批的最大 id。若每轮都只取 id 升序的第一页，反复失败（原图缺失等）的低 id 记录攒满一批后
+     * 每轮都取到同一批，更大 id 的记录永远轮不到；游标让每轮接着上一轮往后扫，扫到末尾再回到 0。
+     * 只存在本实例内存里，重启后从头扫即可；@Scheduled 默认单线程执行，不需要同步。
+     */
+    private long cursor = 0L;
+
     public MediaThumbnailWorker(MediaAssetRepository assets, MediaService media,
             AppProperties properties, MeterRegistry meters) {
         this.assets = assets;
@@ -53,8 +60,11 @@ public class MediaThumbnailWorker {
             fixedDelayString = "${eventpulse.media.thumbnail-fixed-delay-ms:3600000}",
             initialDelayString = "${eventpulse.media.thumbnail-initial-delay-ms:30000}")
     public void backfill() {
-        List<MediaAsset> batch = assets.findByStatusAndThumbStatusIsNull("ACTIVE",
-                PageRequest.of(0, properties.getMedia().getThumbnailBatchSize(), Sort.by("id").ascending()));
+        int batchSize = properties.getMedia().getThumbnailBatchSize();
+        List<MediaAsset> batch = assets.findByStatusAndThumbStatusIsNullAndIdGreaterThan("ACTIVE", cursor,
+                PageRequest.of(0, batchSize, Sort.by("id").ascending()));
+        // 不满一批说明已扫到末尾：下一轮从头再来，重试之前跳过的记录；否则下一轮从本批末尾继续。
+        cursor = batch.size() < batchSize ? 0L : batch.get(batch.size() - 1).getId();
         if (batch.isEmpty()) {
             return;
         }

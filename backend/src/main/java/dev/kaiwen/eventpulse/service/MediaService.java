@@ -155,7 +155,7 @@ public class MediaService {
         Optional<ImageThumbnails.Thumbnail> thumb = ImageThumbnails.create(original, asset.getContentType());
         if (thumb.isEmpty()) {
             asset.setThumbStatus(THUMB_FAILED);
-            assets.save(asset);
+            persistThumbnail(asset);
             return Optional.empty();
         }
         String thumbKey = ThumbnailKeys.thumbKey(asset.getStorageKey());
@@ -166,8 +166,27 @@ public class MediaService {
             throw new StorageUnavailableException("Image storage is temporarily unavailable", e);
         }
         recordThumbnail(asset, thumbKey, thumb, true);
-        assets.save(asset);
+        if (!persistThumbnail(asset)) {
+            // 生成期间资产被软删除：行上没记 thumb_key，清理任务删不到这个对象，这里顺手删掉。
+            deleteQuietly(thumbKey);
+        }
         return thumb;
+    }
+
+    /**
+     * 只回写缩略图列（见 {@link MediaAssetRepository#updateThumbnailIfActive}），不碰 status / deleted_at，
+     * 避免用生成前读出的旧实体覆盖期间发生的软删除。
+     *
+     * @return 资产仍在用并已回写时为 true
+     */
+    private boolean persistThumbnail(MediaAsset asset) {
+        int updated = assets.updateThumbnailIfActive(asset.getId(), asset.getThumbKey(), asset.getThumbUrl(),
+                asset.getThumbSizeBytes(), asset.getThumbStatus());
+        if (updated == 0) {
+            log.info("Media asset {} is no longer active; thumbnail result not recorded", asset.getId());
+            return false;
+        }
+        return true;
     }
 
     /**

@@ -3,6 +3,7 @@ package dev.kaiwen.eventpulse.controller;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -60,6 +61,7 @@ class MediaControllerTest {
         storage.objects.put("k.jpg", new byte[] {9, 8, 7});
         storage.objects.put("k.thumb.jpg", new byte[] {4, 3});
         when(repo.findById(7L)).thenReturn(Optional.of(asset));
+        when(repo.updateThumbnailIfActive(any(), any(), any(), any(), any())).thenReturn(1);
     }
 
     @Test
@@ -167,6 +169,6 @@ class MediaControllerTest {
         assertThat(asset.getThumbStatus()).isEqualTo("READY");
         assertThat(asset.getThumbUrl()).isEqualTo("/api/media/images/7/thumb");
         assertThat(storage.objects.get("k.thumb.jpg")).isNotEmpty().isNotSameAs(original);
-        verify(repo).save(asset);
+        verify(repo).updateThumbnailIfActive(eq(7L), eq("k.thumb.jpg"), eq("/api/media/images/7/thumb"), any(), eq("READY"));
     }
 }
