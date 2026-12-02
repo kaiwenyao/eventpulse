@@ -1,25 +1,51 @@
+import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { NavLink } from 'react-router-dom'
 import { formatMoney, formatTime } from '../api'
+import { schedulePrefetch } from '../lib/imagePrefetch'
 import { EventVo } from '../types'
+import { CoverImage } from './CoverImage'
 import { CategoryPill, SoldBar } from '../ui/Badges'
 import { ArrowRightIcon, ClockIcon } from '../ui/Icons'
 
 /**
- * The discovery card: a monochrome cover, the facts stacked underneath, and a
- * footer bar carrying the price against the booking CTA. Every element is real
- * data — category, city, start time, and the sold-ratio meter — so the card is
+ * The discovery card: a cover, the facts stacked underneath, and a footer bar
+ * carrying the price against the booking CTA. Every element is real data —
+ * category, city, start time, and the sold-ratio meter — so the card is
  * scannable rather than decorative.
+ *
+ * The cover is the backend-provided thumbnail (lazy: off-screen cards download
+ * nothing), not the multi-megabyte original. Hovering or focusing the card is a
+ * strong signal that the visitor is about to open the detail page, so the
+ * original is prefetched into the HTTP cache then — the detail cover appears
+ * instantly instead of after a multi-MB download.
  */
 export function EventTicket({ event }: { event: EventVo }) {
   const { t } = useTranslation()
+  const cancelPrefetch = useRef<(() => void) | null>(null)
+
+  function startPrefetch() {
+    cancelPrefetch.current?.()
+    cancelPrefetch.current = schedulePrefetch(event.coverUrl ?? '')
+  }
+
+  function stopPrefetch() {
+    cancelPrefetch.current?.()
+    cancelPrefetch.current = null
+  }
+
   return (
-    <NavLink to={`/events/${event.id}`} className="ticket">
-      <div
-        className={`ticket-cover ${event.coverUrl ? '' : 'ticket-cover-empty'}`}
-        style={event.coverUrl ? { backgroundImage: `url(${event.coverUrl})` } : undefined}
-        aria-hidden
-      />
+    <NavLink
+      to={`/events/${event.id}`}
+      className="ticket"
+      onMouseEnter={startPrefetch}
+      onMouseLeave={stopPrefetch}
+      onFocus={startPrefetch}
+      onBlur={stopPrefetch}
+    >
+      <div className={`ticket-cover ${event.coverUrl ? '' : 'ticket-cover-empty'}`} aria-hidden>
+        <CoverImage mode="thumb" thumbUrl={event.coverThumbUrl} fullUrl={event.coverUrl} />
+      </div>
       <div className="ticket-main">
         <div className="ticket-head">
           <CategoryPill category={event.category} />

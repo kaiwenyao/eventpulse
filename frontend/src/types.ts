@@ -18,6 +18,8 @@ export interface EventVo {
   startsAt: string
   endsAt?: string
   coverUrl?: string
+  /** 列表卡片用的缩略图地址（后端按 coverUrl 推导下发）；没有时前端直接用 coverUrl。 */
+  coverThumbUrl?: string
   salesStartAt?: string
   salesEndAt?: string
   priceCents: number
