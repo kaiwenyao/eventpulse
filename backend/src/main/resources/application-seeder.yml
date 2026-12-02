@@ -15,3 +15,5 @@ spring:
 
 eventpulse:
   redis-enabled: false
+  # 演示数据日期刷新开关：非空且未执行过时，把演示活动整体平移到当前时间（见 DemoDateRefresher）。
+  demo-refresh-key: ${DEMO_REFRESH_KEY:}
