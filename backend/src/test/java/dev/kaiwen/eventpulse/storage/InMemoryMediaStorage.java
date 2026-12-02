@@ -19,6 +19,8 @@ public class InMemoryMediaStorage implements MediaStorage {
     public boolean failOnPut;
     public boolean failOnGet;
     public boolean failOnDelete;
+    /** 只对缩略图对象（key 含 .thumb.）注入写入失败，其余照常成功（模拟原图写成功、缩略图写失败）。 */
+    public boolean failThumbPuts;
     /** 只对这些 key 注入删除失败，其余照常成功（模拟部分对象删除失败）。 */
     public final java.util.Set<String> failDeleteKeys = new java.util.HashSet<>();
 
@@ -29,7 +31,7 @@ public class InMemoryMediaStorage implements MediaStorage {
 
     @Override
     public void put(String key, byte[] bytes, String contentType) {
-        if (failOnPut) {
+        if (failOnPut || (failThumbPuts && key.contains(".thumb."))) {
             throw StorageException.unavailable("injected put failure", null);
         }
         objects.put(key, bytes);

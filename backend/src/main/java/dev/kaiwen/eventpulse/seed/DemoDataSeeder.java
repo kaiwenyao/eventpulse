@@ -21,6 +21,7 @@ import dev.kaiwen.eventpulse.repository.UserRepository;
 import dev.kaiwen.eventpulse.seed.DemoCatalog.EventSpec;
 import dev.kaiwen.eventpulse.seed.DemoCatalog.UserSpec;
 import dev.kaiwen.eventpulse.storage.MediaStorage;
+import dev.kaiwen.eventpulse.storage.ThumbnailKeys;
 
 /**
  * 播种一整套可以直接点的演示数据：账号、活动、订单、电子票、收藏、行为流水、
@@ -103,6 +104,8 @@ public class DemoDataSeeder {
     /**
      * 封面资产：owner 记为活动主办方，storage_key 指向预上传的对象存储对象
      * （见 {@link DemoCatalog#COVERS}），这里只写数据库行，不做任何对象存储 IO。
+     * 缩略图同理不在这里生成：thumb_status 留空，由 worker 的回填任务（MediaThumbnailWorker）
+     * 在部署后按同一批对象生成，列表页在此之前回落显示原图。
      */
     private MediaAsset seedCover(EventSpec spec, DemoCatalog.CoverSpec coverSpec, Map<String, User> byEmail) {
         // 与 MediaService.upload 同一套取址规则：有公开基址就直连，否则代理回落。
@@ -110,7 +113,7 @@ public class DemoDataSeeder {
         MediaAsset asset = new MediaAsset();
         asset.setOwnerId(organiserId(spec, byEmail));
         asset.setStorageKey(coverSpec.storageKey());
-        asset.setPublicUrl(directUrl.orElse("/api/media/images/" + coverSpec.storageKey()));
+        asset.setPublicUrl(directUrl.orElse(ThumbnailKeys.PROXY_PREFIX + coverSpec.storageKey()));
         asset.setContentType("image/jpeg");
         asset.setSizeBytes(coverSpec.sizeBytes());
         asset.setStatus("ACTIVE");
@@ -118,7 +121,7 @@ public class DemoDataSeeder {
         if (directUrl.isEmpty()) {
             // public_url 非空约束逼着先写 key 拼的占位，拿到自增 id 后在同一
             // 事务里回写成正式地址（脏检查提交 UPDATE）。
-            asset.setPublicUrl("/api/media/images/" + asset.getId());
+            asset.setPublicUrl(ThumbnailKeys.PROXY_PREFIX + asset.getId());
         }
         return asset;
     }

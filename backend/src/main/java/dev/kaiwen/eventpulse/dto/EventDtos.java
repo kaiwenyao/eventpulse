@@ -38,6 +38,8 @@ public final class EventDtos {
             Instant startsAt,
             Instant endsAt,
             String coverUrl,
+            /** 封面缩略图地址，由后端按 ThumbnailKeys 规则从 coverUrl 推导；前端当不透明字符串直接用。 */
+            String coverThumbUrl,
             Instant salesStartAt,
             Instant salesEndAt,
             int maxQuantityPerBooking,

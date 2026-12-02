@@ -20,6 +20,8 @@ import dev.kaiwen.eventpulse.exception.BusinessException;
 import dev.kaiwen.eventpulse.exception.StorageUnavailableException;
 import dev.kaiwen.eventpulse.repository.MediaAssetRepository;
 import dev.kaiwen.eventpulse.storage.InMemoryMediaStorage;
+import dev.kaiwen.eventpulse.storage.TestImages;
+import dev.kaiwen.eventpulse.storage.ThumbnailKeys;
 
 /**
  * MediaService 的对象存储语义：上传校验、key 生成、Content-Type、
@@ -198,6 +200,160 @@ class MediaServiceTest {
                 .isInstanceOf(BusinessException.class)
                 .hasMessage("You can only delete images you uploaded");
         assertThat(asset.getStatus()).isEqualTo("ACTIVE");
+    }
+
+    // ---------------------------------------------------------- 缩略图
+
+    @Test
+    void uploadStoresAThumbnailWhoseUrlFollowsTheDerivationRule() throws Exception {
+        MediaAsset asset = media.upload("cover.png", "image/png", TestImages.noise("png", 1200, 600));
+
+        assertThat(asset.getThumbStatus()).isEqualTo("READY");
+        assertThat(asset.getThumbKey()).isEqualTo(ThumbnailKeys.thumbKey(asset.getStorageKey()));
+        // 代理模式：/api/media/images/{id}/thumb，与 EventVo 侧 ThumbnailKeys.thumbUrl 的推导一致。
+        assertThat(asset.getThumbUrl()).isEqualTo("/api/media/images/42/thumb");
+        assertThat(ThumbnailKeys.thumbUrl(asset.getPublicUrl())).contains(asset.getThumbUrl());
+        // 登记的字节数就是落存储的对象大小。
+        assertThat(asset.getThumbSizeBytes()).isEqualTo((long) storage.objects.get(asset.getThumbKey()).length);
+        assertThat(storage.objects).containsKeys(asset.getStorageKey(), asset.getThumbKey());
+        assertThat(storage.contentTypes.get(asset.getThumbKey())).isEqualTo("image/png");
+    }
+
+    @Test
+    void uploadUsesTheDirectThumbnailUrlWhenStorageHasAPublicBaseUrl() throws Exception {
+        storage.publicBaseUrl = "https://s3.kaiwen.dev/eventpulse";
+        byte[] cover = TestImages.noise("jpg", 1200, 600);
+
+        MediaAsset asset = media.upload("cover.jpg", "image/jpeg", cover);
+
+        assertThat(asset.getThumbUrl()).isEqualTo("https://s3.kaiwen.dev/eventpulse/" + asset.getThumbKey());
+        // 下发给前端的地址就是对象存储里真实的那个对象。
+        assertThat(asset.getThumbUrl()).isEqualTo(ThumbnailKeys.thumbUrl(asset.getPublicUrl()).orElseThrow());
+        assertThat(storage.contentTypes.get(asset.getThumbKey())).isEqualTo("image/jpeg");
+        // 照片类封面（JPEG）的缩略图必须明显小于原图，列表页才真的变快（1200×600 → 800×400）。
+        assertThat(asset.getThumbSizeBytes()).isLessThan((long) cover.length / 2);
+    }
+
+    @Test
+    void uploadMarksTheThumbnailFailedWhenTheImageCannotBeDecoded() {
+        // WebP 没有 ImageIO 解码器：上传照样成功，只是没有缩略图（前端回落原图）。
+        MediaAsset asset = media.upload("a.webp", "image/webp", new byte[] {1, 2, 3});
+
+        assertThat(asset.getThumbStatus()).isEqualTo("FAILED");
+        assertThat(asset.getThumbKey()).isNull();
+        assertThat(asset.getThumbUrl()).isNull();
+        assertThat(storage.objects).hasSize(1).containsKey(asset.getStorageKey());
+    }
+
+    @Test
+    void uploadKeepsTheThumbnailPendingWhenThumbnailStorageFails() throws Exception {
+        storage.failThumbPuts = true;
+
+        MediaAsset asset = media.upload("cover.png", "image/png", TestImages.noise("png", 1200, 600));
+
+        // 瞬时故障不是终态：保持「尚未生成」，交给回填 worker 重试。
+        assertThat(asset.getThumbStatus()).isNull();
+        assertThat(asset.getThumbKey()).isNull();
+        assertThat(storage.objects).hasSize(1).containsKey(asset.getStorageKey());
+    }
+
+    @Test
+    void uploadCompensatesBothObjectsWhenDatabaseSaveFails() throws Exception {
+        when(repo.save(any())).thenThrow(new IllegalStateException("db down"));
+
+        assertThatThrownBy(() -> media.upload("cover.png", "image/png", TestImages.noise("png", 1200, 600)))
+                .isInstanceOf(IllegalStateException.class);
+
+        // 原图和缩略图一起清掉，不留孤儿对象。
+        assertThat(storage.objects).isEmpty();
+    }
+
+    @Test
+    void readThumbBytesReturnsTheStoredThumbnail() throws Exception {
+        MediaAsset asset = media.upload("cover.png", "image/png", TestImages.noise("png", 1200, 600));
+
+        assertThat(media.readThumbBytes(asset)).isEqualTo(storage.objects.get(asset.getThumbKey()));
+    }
+
+    @Test
+    void readThumbBytesGeneratesAMissingThumbnailOnDemand() throws Exception {
+        // 存量图片（seeder 只写了行）：没有 thumb_key，对象也不存在。
+        MediaAsset legacy = asset("legacy.jpg", "ACTIVE");
+        byte[] original = TestImages.noise("jpg", 2000, 1000);
+        storage.objects.put("legacy.jpg", original);
+
+        byte[] thumb = media.readThumbBytes(legacy);
+
+        assertThat(thumb).isNotSameAs(original);
+        assertThat(legacy.getThumbKey()).isEqualTo("legacy.thumb.jpg");
+        assertThat(legacy.getThumbStatus()).isEqualTo("READY");
+        assertThat(legacy.getThumbUrl()).isEqualTo("/api/media/images/7/thumb");
+        assertThat(legacy.getThumbSizeBytes()).isEqualTo((long) thumb.length);
+        assertThat(storage.objects.get("legacy.thumb.jpg")).isEqualTo(thumb);
+        verify(repo).save(legacy);
+    }
+
+    @Test
+    void readThumbBytesRegeneratesWhenTheThumbnailObjectWasLost() throws Exception {
+        MediaAsset asset = media.upload("cover.png", "image/png", TestImages.noise("png", 1200, 600));
+        storage.objects.remove(asset.getThumbKey());
+
+        assertThat(media.readThumbBytes(asset)).isNotEmpty();
+
+        assertThat(storage.objects).containsKey(asset.getThumbKey());
+    }
+
+    @Test
+    void readThumbBytesIsNotFoundForUndecodableImagesWithoutRetrying() {
+        MediaAsset failed = asset("k.webp", "ACTIVE");
+        failed.setThumbStatus("FAILED");
+        // 任何存储读取都会失败：已知的 FAILED 不该再去读原图重试。
+        storage.failOnGet = true;
+
+        assertThatThrownBy(() -> media.readThumbBytes(failed))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("Image thumbnail is not available");
+    }
+
+    @Test
+    void ensureThumbnailMarksUndecodableAssetsFailed() {
+        MediaAsset legacy = asset("legacy.webp", "ACTIVE");
+        legacy.setContentType("image/webp");
+
+        assertThat(media.ensureThumbnail(legacy, new byte[] {1, 2, 3})).isEmpty();
+
+        assertThat(legacy.getThumbStatus()).isEqualTo("FAILED");
+        verify(repo).save(legacy);
+    }
+
+    @Test
+    void ensureThumbnailLeavesTheAssetUntouchedWhenStorageIsDown() throws Exception {
+        MediaAsset legacy = asset("legacy.jpg", "ACTIVE");
+        storage.failOnPut = true;
+
+        assertThatThrownBy(() -> media.ensureThumbnail(legacy, TestImages.noise("jpg", 1200, 600)))
+                .isInstanceOf(StorageUnavailableException.class);
+
+        // 存储故障是瞬时的：资产行保持「尚未生成」，下一轮再来。
+        assertThat(legacy.getThumbStatus()).isNull();
+        verify(repo, never()).save(any());
+    }
+
+    @Test
+    void readThumbBytesMapsStorageOutageToUnavailable() throws Exception {
+        MediaAsset asset = media.upload("cover.png", "image/png", TestImages.noise("png", 1200, 600));
+        storage.failOnGet = true;
+
+        assertThatThrownBy(() -> media.readThumbBytes(asset)).isInstanceOf(StorageUnavailableException.class);
+    }
+
+    @Test
+    void readThumbBytesIsNotFoundWhenTheOriginalIsMissingToo() {
+        MediaAsset legacy = asset("gone.jpg", "ACTIVE");
+
+        assertThatThrownBy(() -> media.readThumbBytes(legacy))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("Image file is missing");
     }
 
     private static MediaAsset asset(String key, String status) {

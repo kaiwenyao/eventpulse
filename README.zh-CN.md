@@ -373,6 +373,32 @@ curl -s -o /dev/null -w "%{http_code}\n" https://s3.kaiwen.dev/eventpulse/      
 `MEDIA_PURGE_AFTER_DAYS`（宽限期天数，默认 7）、`MEDIA_PURGE_BATCH_SIZE`（50）、
 `MEDIA_PURGE_FIXED_DELAY_MS`（3600000）。
 
+### 缩略图（列表页）
+
+发现页 / 收藏页的卡片只加载**缩略图**，详情页才加载原图（卡片悬停时会预取原图）：
+
+- **上传时就地生成**：长边 ≤ 800px、JPEG q0.8，PNG 原图仍出 PNG（保留透明）；不超过
+  800px 的小图直接复用原字节。缩略图对象与原图同存储、同一条 `media_assets` 记录
+  （`thumb_key` / `thumb_url` / `thumb_size_bytes` / `thumb_status`），key 由原图 key 按规则
+  派生（`a.jpg → a.thumb.jpg`），清理任务连带删除。
+- **取址与原图同一套规则**：代理模式 `GET /api/media/images/{id}/thumb`，直连模式
+  `{S3_PUBLIC_BASE_URL}/{thumb_key}`。后端在 `EventVo.coverThumbUrl` 里下发，
+  **前端同样把它当不透明字符串**；字段为空或加载失败时前端回落显示原图。
+- **存量图片由 worker 回填**（seeder 只写了行的演示封面、功能上线前上传的图）：
+  `MEDIA_THUMBNAIL_ENABLED`（默认 true）、`MEDIA_THUMBNAIL_BATCH_SIZE`（20）、
+  `MEDIA_THUMBNAIL_FIXED_DELAY_MS`（3600000）、`MEDIA_THUMBNAIL_INITIAL_DELAY_MS`（30000）。
+  代理模式下缩略图对象缺失时 `/thumb` 端点也会按需生成。
+- **不生成缩略图的情况**：没有 ImageIO 解码器的格式（WebP、CMYK JPEG）和超过 50MP 的原图
+  记 `thumb_status=FAILED`，列表回落原图，功能不受影响。
+- 两个图片 GET 端点都带 `Cache-Control: public, max-age=31536000, immutable`，与直连模式
+  写在对象上的缓存策略一致——同一 id / key 下的内容永不变化。
+
+直连模式部署后，等 worker 跑完第一轮（启动 30 秒后）再验证：
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" https://s3.kaiwen.dev/eventpulse/seed/demo-covers/01.thumb.jpg   # 期望 200
+```
+
 ### 本地磁盘回落（默认）
 
 默认 `S3_ENABLED=false`，图片仍落在 `MEDIA_DIR`（默认 `data/media`），行为和

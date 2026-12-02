@@ -442,6 +442,39 @@ Cleanup task (run by the worker): `MEDIA_PURGE_ENABLED` (default true),
 `MEDIA_PURGE_AFTER_DAYS` (grace period in days, default 7),
 `MEDIA_PURGE_BATCH_SIZE` (50), `MEDIA_PURGE_FIXED_DELAY_MS` (3600000).
 
+### Thumbnails (list pages)
+
+The discovery and favourites cards load **thumbnails** only; the detail page loads
+the original (the card prefetches it on hover):
+
+- **Generated at upload time**: long edge ≤ 800px, JPEG q0.8, PNG sources stay PNG
+  (alpha kept); images that already fit are reused byte-for-byte. The thumbnail
+  object lives next to the original in the same storage and on the same
+  `media_assets` row (`thumb_key` / `thumb_url` / `thumb_size_bytes` / `thumb_status`);
+  its key derives from the original key (`a.jpg → a.thumb.jpg`) and the cleanup task
+  deletes both.
+- **Addressed by the same rule as the original**: proxy mode
+  `GET /api/media/images/{id}/thumb`, direct mode `{S3_PUBLIC_BASE_URL}/{thumb_key}`.
+  The backend hands the address out in `EventVo.coverThumbUrl` and **the frontend
+  treats it as an opaque string too**; when it is empty or fails to load the card
+  falls back to the original.
+- **Existing images are backfilled by the worker** (the seeded demo covers, uploads
+  from before the feature): `MEDIA_THUMBNAIL_ENABLED` (default true),
+  `MEDIA_THUMBNAIL_BATCH_SIZE` (20), `MEDIA_THUMBNAIL_FIXED_DELAY_MS` (3600000),
+  `MEDIA_THUMBNAIL_INITIAL_DELAY_MS` (30000). In proxy mode the `/thumb` endpoint
+  also generates a missing thumbnail on demand.
+- **No thumbnail when the JDK cannot decode the image** (WebP, CMYK JPEG) or it exceeds
+  50MP: `thumb_status=FAILED`, the list falls back to the original, nothing breaks.
+- Both image GET endpoints send `Cache-Control: public, max-age=31536000, immutable`,
+  matching the cache policy stored on direct-mode objects — the content behind an
+  id / key never changes.
+
+For direct-mode deployments, verify after the worker's first round (30s after start):
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" https://s3.kaiwen.dev/eventpulse/seed/demo-covers/01.thumb.jpg   # expect 200
+```
+
 ### Local-disk fallback (default)
 
 By default `S3_ENABLED=false` and images still land in `MEDIA_DIR` (default

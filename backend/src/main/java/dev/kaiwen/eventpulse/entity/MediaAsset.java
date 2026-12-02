@@ -41,6 +41,21 @@ public class MediaAsset {
     @Column(name = "deleted_at")
     private Instant deletedAt;
 
+    /** 缩略图对象 key（由 storage_key 按规则派生，见 ThumbnailKeys）；尚未生成或生成失败时为 null。 */
+    @Column(name = "thumb_key", length = 300)
+    private String thumbKey;
+
+    @Column(name = "thumb_url", length = 500)
+    private String thumbUrl;
+
+    /** 用包装类型：列可空，原始类型会把「尚未生成」写成 0 字节。 */
+    @Column(name = "thumb_size_bytes")
+    private Long thumbSizeBytes;
+
+    /** null = 尚未生成（worker 回填候选）；READY / FAILED 为终态。 */
+    @Column(name = "thumb_status", length = 20)
+    private String thumbStatus;
+
     public Long getId() {
         return id;
     }
@@ -111,5 +126,37 @@ public class MediaAsset {
 
     public void setDeletedAt(Instant deletedAt) {
         this.deletedAt = deletedAt;
+    }
+
+    public String getThumbKey() {
+        return thumbKey;
+    }
+
+    public void setThumbKey(String thumbKey) {
+        this.thumbKey = thumbKey;
+    }
+
+    public String getThumbUrl() {
+        return thumbUrl;
+    }
+
+    public void setThumbUrl(String thumbUrl) {
+        this.thumbUrl = thumbUrl;
+    }
+
+    public Long getThumbSizeBytes() {
+        return thumbSizeBytes;
+    }
+
+    public void setThumbSizeBytes(Long thumbSizeBytes) {
+        this.thumbSizeBytes = thumbSizeBytes;
+    }
+
+    public String getThumbStatus() {
+        return thumbStatus;
+    }
+
+    public void setThumbStatus(String thumbStatus) {
+        this.thumbStatus = thumbStatus;
     }
 }

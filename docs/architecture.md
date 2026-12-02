@@ -94,7 +94,7 @@ Controller 处理协议和入参，Service 组织权限、业务规则及事务�
 | 票据 | `TicketService`、`TicketCodes` | 按张出票、票码校验、核销与撤销 |
 | 消息与统计 | `OutboxWriter`、三个 Consumer、`InteractionService` | 可靠投递、幂等消费、通知及聚合数据 |
 | AI 网关 | `AiGatewayService`、`AiServiceClient`、`AiRateLimiter` | 权限、限流、模型服务调用、结果复核、会话及日志 |
-| 媒体 | `MediaService`、`MediaStorage` | 上传校验、所有权、图片读取、软删除与对象清理 |
+| 媒体 | `MediaService`、`MediaStorage` | 上传校验、所有权、图片与缩略图读取、软删除与对象清理、缩略图回填 |
 
 旧计划中的 Inventory 是职责划分；当前没有独立的 `InventoryService`。库存原子操作实际位于 `EventRepository`，由业务服务调用。
 
@@ -248,7 +248,7 @@ Python 的 `tools.py` 提供搜索公开活动、附近活动、热门活动和�
 
 Kubernetes 清单位于 `deploy/k8s/`，提供 API、Worker、AI Deployment，相关 Service、配置与 Secret 示例、Seeder Job 和 API Ingress；数据库、Kafka 等基础设施以及前端对外部署需由实际环境配套。仓库清单不能据此视作完整生产高可用方案。
 
-媒体通过 `MediaStorage` 抽象连接本地文件系统或 S3 兼容服务。多 API 实例需要共享对象存储，否则不同实例不能可靠读取彼此上传的图片。媒体记录保存在数据库中，Worker 在宽限期后清理软删除对象。
+媒体通过 `MediaStorage` 抽象连接本地文件系统或 S3 兼容服务。多 API 实例需要共享对象存储，否则不同实例不能可靠读取彼此上传的图片。媒体记录保存在数据库中，Worker 在宽限期后清理软删除对象。上传时就地生成长边 800px 的缩略图（发现页 / 收藏页卡片只加载缩略图，详情页才加载原图），存量图片由 Worker 回填；`EventVo.coverThumbUrl` 与 `coverUrl` 一并由后端下发，前端不拼接地址。
 
 | 故障 | 对用户和数据的影响 |
 | --- | --- |
