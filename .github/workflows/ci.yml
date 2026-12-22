@@ -11,7 +11,8 @@ permissions:
 jobs:
   secrets:
     name: Secret scan (gitleaks)
-    runs-on: ubuntu-latest
+    # runs-on: ubuntu-latest
+    runs-on: self-hosted
     # gitleaks-action lists PR commits (GET /pulls/{n}/commits) and posts
     # review comments, so it needs pull-requests read+write — the global
     # `contents: read` alone makes the commits call 403.
@@ -42,7 +43,8 @@ jobs:
   dependency-check:
     name: Dependency check
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
+    # runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -62,7 +64,8 @@ jobs:
         run: mvn -q -pl backend dependency:tree -Dscope=runtime -DoutputFile=/tmp/deps.txt && test -s /tmp/deps.txt
 
   backend:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
+    # runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -88,7 +91,8 @@ jobs:
         run: docker ps -aq --filter label=org.testcontainers=true | xargs -r docker rm -f
 
   frontend:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
+    # runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -114,7 +118,8 @@ jobs:
 
   # Python AI 服务：模拟 LLM / 工具响应，不调用付费模型、不需要真实 Key。
   ai-service:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
+    # runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -129,7 +134,8 @@ jobs:
 
   deploy-config:
     name: Docker Compose & Kubernetes config validity
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
+    # runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Test GitOps updates with local repositories
