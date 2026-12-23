@@ -209,21 +209,20 @@ pipeline {
 
     post {
         always {
-            // Safety net: remove Testcontainers leftovers from a cancelled/killed IT
-            // (Ryuk is disabled). Limit to this suite's image so we do not rm every
-            // Testcontainers container on a shared node.
+            // Safety net: remove Testcontainers leftovers from cancelled/killed ITs (Ryuk
+            // is disabled). Other branches may be testing on this node right now, so only
+            // remove containers older than any live build can be (pipeline timeout: 30 min).
             script {
                 try {
                     sh '''
-                        echo "Cleaning up leftover Testcontainers PostgreSQL containers"
-                        stray=$(docker ps -aq \
-                            --filter "label=org.testcontainers=true" \
-                            --filter "ancestor=postgres:18-alpine" || true)
-                        if [ -n "$stray" ]; then
-                            docker rm -f $stray || true
-                        else
-                            echo "No stray containers found"
-                        fi
+                        echo "Cleaning up Testcontainers PostgreSQL containers older than 45 minutes"
+                        cutoff=$(($(date +%s) - 45 * 60))
+                        for id in $(docker ps -aq --filter "label=org.testcontainers=true" --filter "ancestor=postgres:18-alpine"); do
+                            created=$(docker inspect -f "{{.Created}}" "$id") || continue
+                            if [ "$(date -d "$created" +%s)" -lt "$cutoff" ]; then
+                                docker rm -f "$id" || true
+                            fi
+                        done
                     '''
                 } catch (err) {
                     echo "Testcontainers cleanup skipped: ${err}"

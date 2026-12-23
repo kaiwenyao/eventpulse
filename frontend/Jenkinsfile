@@ -25,6 +25,8 @@ pipeline {
 
     environment {
         CI = 'true'
+        // Jenkins shows ANSI color codes as raw text; Vitest colors its output when CI is set.
+        NO_COLOR = '1'
         NODE_IMAGE = 'node:24-slim'
     }
 
@@ -61,7 +63,7 @@ pipeline {
                                 --user "$(id -u):$(id -g)" \\
                                 --cpus 2 --memory 4g \\
                                 -v "$WORKSPACE:$WORKSPACE" -w "$PWD" \\
-                                -e HOME=/tmp -e CI \\
+                                -e HOME=/tmp -e CI -e NO_COLOR \\
                                 --entrypoint sh "$NODE_IMAGE" -euc '
                                     node --version
                                     npm --version
@@ -81,7 +83,7 @@ pipeline {
                                 --user "$(id -u):$(id -g)" \\
                                 --cpus 2 --memory 4g \\
                                 -v "$WORKSPACE:$WORKSPACE" -w "$PWD" \\
-                                -e HOME=/tmp -e CI \\
+                                -e HOME=/tmp -e CI -e NO_COLOR \\
                                 --entrypoint sh "$NODE_IMAGE" -euc '
                                     # Vitest jsdom unit tests with coverage (enforces the thresholds
                                     # configured in vite.config.ts). No backend or browser needed.
@@ -105,7 +107,7 @@ pipeline {
                                 --user "$(id -u):$(id -g)" \\
                                 --cpus 2 --memory 4g \\
                                 -v "$WORKSPACE:$WORKSPACE" -w "$PWD" \\
-                                -e HOME=/tmp -e CI \\
+                                -e HOME=/tmp -e CI -e NO_COLOR \\
                                 --entrypoint sh "$NODE_IMAGE" -euc '
                                     # npm run build runs `tsc -b && vite build`.
                                     npm run build
@@ -130,7 +132,7 @@ pipeline {
                                 --user "$(id -u):$(id -g)" \\
                                 --cpus 2 --memory 4g \\
                                 -v "$WORKSPACE:$WORKSPACE" -w "$PWD" \\
-                                -e HOME=/tmp -e CI \\
+                                -e HOME=/tmp -e CI -e NO_COLOR \\
                                 --entrypoint npm "mcr.microsoft.com/playwright:v${pw_version}-noble" run e2e
                             '''
                         }
