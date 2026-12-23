@@ -1,116 +1,18 @@
 // EventPulse ai-service CI — modeled on backend/Jenkinsfile / frontend/Jenkinsfile.
-// Kubernetes cloud agent (Jenkins kubernetes-plugin injects the jnlp sidecar):
+// Runs on the `docker-builder` node; each toolchain is a `docker run` container:
 //   - uv:  sync locked deps (uv.lock), run pytest — all LLM / tool responses are
 //     scripted, so CI never calls a paid model and needs no real API key.
 //   - docker: on main, build & push ghcr.io/<user>/eventpulse-ai-service:<short-sha>
 //     (same tagging as backend / frontend: commit short SHA, no `latest`).
 //   - gitops: after a successful main image push, update k3s-home/main.
 //
-// Cluster assumptions: cloud name `kubernetes` and a Docker-enabled node
-// exposing /var/run/docker.sock. uv cache and .venv use the same local workspace.
+// Node requirements: Docker and git. uv cache and .venv share the workspace.
 pipeline {
-    agent {
-        kubernetes {
-            cloud 'kubernetes'
-            // Inherit the shared "ci-base" pod template: node selection (the ci-worker
-            // label) and topology spread constraints are maintained centrally there.
-            inheritFrom 'ci-base'
-            // merge() is essential: the plugin default override() would replace the
-            // parent spec wholesale, silently dropping the shared scheduling rules.
-            yamlMergeStrategy merge()
-            defaultContainer 'uv'
-            // Keep cache and .venv on the same node-local filesystem for hardlinks.
-            workspaceVolume emptyDirWorkspaceVolume(memory: false)
-            // -----------------------------------------------------------------------------
-            // Pod definition. Three workload containers (uv + docker + gitops); Jenkins injects jnlp.
-            //
-            // uv container (same base image as ai-service/Dockerfile):
-            //   - `command: sleep` replaces the image's `uv` ENTRYPOINT, so Jenkins'
-            //     keep-alive process works unchanged.
-            //   - Cache lives inside the local workspace, alongside .venv, avoiding
-            //     thousands of unpacked wheel reads and cross-filesystem copies from NFS.
-            //
-            // docker container (docker:27-cli is Alpine and has /bin/sh):
-            //   - on main, builds and pushes the ai-service image to GHCR.
-            // -----------------------------------------------------------------------------
-            yaml '''
-apiVersion: v1
-kind: Pod
-metadata:
-  labels:
-    jenkins/label: eventpulse-ai-service-build
-spec:
-  containers:
-    - name: uv
-      # Same base image as ai-service/Dockerfile: uv + Python 3.12.
-      image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
-      command:
-        - sleep
-      args:
-        - "9999999"
-      tty: true
-      workingDir: /home/jenkins/agent
-      resources:
-        requests:
-          cpu: "250m"
-          memory: 512Mi
-        limits:
-          cpu: "1000m"
-          memory: 2Gi
-      env:
-        # CI never touches a real LLM: tests use scripted fake models / fake
-        # backends (see tests/conftest.py). Same values as the conftest defaults,
-        # set explicitly so an agent-level env var cannot leak a real key in.
-        - name: LLM_API_KEY
-          value: "test-key"
-        - name: SERVICE_TOKEN
-          value: "service-token"
-        - name: BACKEND_SERVICE_TOKEN
-          value: "internal-token"
-        - name: BACKEND_INTERNAL_URL
-          value: "http://backend.test"
-    - name: docker
-      image: docker:27-cli
-      command:
-        - sleep
-      args:
-        - "9999999"
-      tty: true
-      workingDir: /home/jenkins/agent
-      resources:
-        requests:
-          cpu: "100m"
-          memory: 128Mi
-        limits:
-          cpu: "500m"
-          memory: 256Mi
-      volumeMounts:
-        - mountPath: /var/run/docker.sock
-          name: docker-sock
-    - name: gitops
-      # Same Git tooling and credentials as nightdeal; no Docker socket needed.
-      image: alpine:3.22
-      command:
-        - sh
-        - -c
-      args:
-        - apk add --no-cache git ca-certificates && sleep 9999999
-      tty: true
-      workingDir: /home/jenkins/agent
-      resources:
-        requests:
-          cpu: "100m"
-          memory: 128Mi
-        limits:
-          cpu: "500m"
-          memory: 256Mi
-  volumes:
-    - name: docker-sock
-      hostPath:
-        path: /var/run/docker.sock
-'''
-        }
-    }
+    // Runs on the persistent Jenkins node labelled `docker-builder` (host Docker, no
+    // Kubernetes Pod). Tools come from pinned images via `docker run`: the workspace is
+    // mounted at the same path, and containers use the agent's uid/gid so cleanWs() can
+    // delete everything they write.
+    agent { label 'docker-builder' }
 
     options {
         skipDefaultCheckout()
@@ -125,6 +27,8 @@ spec:
         CI = 'true'
         UV_CACHE_DIR = "${WORKSPACE}/.uv-cache"
         UV_LINK_MODE = 'hardlink'
+        // Same base image as ai-service/Dockerfile: uv + Python 3.12.
+        UV_IMAGE = 'ghcr.io/astral-sh/uv:python3.12-bookworm-slim'
     }
 
     stages {
@@ -153,31 +57,46 @@ spec:
             stages {
                 stage('2. Sync Dependencies') {
                     steps {
-                        container('uv') {
-                            dir('ai-service') {
-                                sh '''
-                                uv --version
-                                python --version
-                                uv cache dir
-                                # --frozen: install from uv.lock; --extra dev includes pytest.
-                                sync_started_at=$(date +%s)
-                                uv sync --frozen --extra dev
-                                echo "uv sync elapsed: $(($(date +%s) - sync_started_at))s"
-                                '''
-                            }
+                        dir('ai-service') {
+                            sh '''
+                            docker run --rm --init \\
+                                --user "$(id -u):$(id -g)" \\
+                                --cpus 1 --memory 2g \\
+                                -v "$WORKSPACE:$WORKSPACE" -w "$PWD" \\
+                                -e HOME=/tmp -e CI -e UV_CACHE_DIR -e UV_LINK_MODE \\
+                                --entrypoint sh "$UV_IMAGE" -euc '
+                                    uv --version
+                                    python --version
+                                    uv cache dir
+                                    # --frozen: install from uv.lock; --extra dev includes pytest.
+                                    sync_started_at=$(date +%s)
+                                    uv sync --frozen --extra dev
+                                    echo "uv sync elapsed: $(($(date +%s) - sync_started_at))s"
+                                '
+                            '''
                         }
                     }
                 }
 
                 stage('3. Pytest') {
                     steps {
-                        container('uv') {
-                            dir('ai-service') {
-                                sh '''
-                                echo "Running pytest (scripted LLM / backend, no real API key)"
-                                uv run --no-sync pytest --junitxml=junit-report.xml
-                                '''
-                            }
+                        dir('ai-service') {
+                            // CI never touches a real LLM: tests use scripted fake models / backends (see
+                            // tests/conftest.py). Same values as the conftest defaults, set explicitly so
+                            // an agent-level env var cannot leak a real key in.
+                            sh '''
+                            docker run --rm --init \\
+                                --user "$(id -u):$(id -g)" \\
+                                --cpus 1 --memory 2g \\
+                                -v "$WORKSPACE:$WORKSPACE" -w "$PWD" \\
+                                -e HOME=/tmp -e CI -e UV_CACHE_DIR -e UV_LINK_MODE \\
+                                -e LLM_API_KEY=test-key -e SERVICE_TOKEN=service-token \\
+                                -e BACKEND_SERVICE_TOKEN=internal-token -e BACKEND_INTERNAL_URL=http://backend.test \\
+                                --entrypoint sh "$UV_IMAGE" -euc '
+                                    echo "Running pytest (scripted LLM / backend, no real API key)"
+                                    uv run --no-sync pytest --junitxml=junit-report.xml
+                                '
+                            '''
                         }
                     }
                     post {
@@ -195,33 +114,38 @@ spec:
                 branch 'main'
             }
             steps {
-                container('docker') {
-                    script {
-                        // Shared with backend / frontend: usernamePassword `ghcr-token`
-                        // (GitHub user + classic PAT with write:packages). Tag is the
-                        // commit short SHA — immutable, no `latest`.
-                        withCredentials([usernamePassword(credentialsId: 'ghcr-token', usernameVariable: 'GHCR_USER', passwordVariable: 'GHCR_PASS')]) {
-                            // env.GIT_COMMIT can be empty (not auto-defined in Pipeline
-                            // jobs, and lost on stage re-run after a restart); fall back
-                            // to the revision that was actually checked out in stage 1.
-                            def gitCommit = (env.GIT_COMMIT ?: '').trim()
-                            if (!(gitCommit ==~ /^[0-9a-f]{7,40}$/)) {
-                                gitCommit = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                script {
+                    // Shared with backend / frontend: usernamePassword `ghcr-token`
+                    // (GitHub user + classic PAT with write:packages). Tag is the
+                    // commit short SHA — immutable, no `latest`.
+                    withCredentials([usernamePassword(credentialsId: 'ghcr-token', usernameVariable: 'GHCR_USER', passwordVariable: 'GHCR_PASS')]) {
+                        // env.GIT_COMMIT can be empty (not auto-defined in Pipeline
+                        // jobs, and lost on stage re-run after a restart); fall back
+                        // to the revision that was actually checked out in stage 1.
+                        def gitCommit = (env.GIT_COMMIT ?: '').trim()
+                        if (!(gitCommit ==~ /^[0-9a-f]{7,40}$/)) {
+                            gitCommit = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                        }
+                        if (!(gitCommit ==~ /^[0-9a-f]{7,40}$/)) {
+                            error("GIT_COMMIT is missing or invalid (got: ${gitCommit})")
+                        }
+                        env.FULL_IMAGE = "ghcr.io/${env.GHCR_USER.toLowerCase()}/eventpulse-ai-service:${gitCommit.take(7)}"
+                        echo "Pushing ${env.FULL_IMAGE}"
+                        // The node is persistent: keep the registry login out of ~/.docker and
+                        // outside the workspace (build context), and always delete it.
+                        withEnv(["DOCKER_CONFIG=${env.WORKSPACE_TMP}/docker-config"]) {
+                            try {
+                                sh 'mkdir -p "$DOCKER_CONFIG" && echo "$GHCR_PASS" | docker login ghcr.io -u "$GHCR_USER" --password-stdin'
+                                dir('ai-service') {
+                                    sh '''
+                                    # Build context is ai-service/ (its own Dockerfile, uv.lock-pinned).
+                                    docker build -t "$FULL_IMAGE" .
+                                    docker push "$FULL_IMAGE"
+                                    '''
+                                }
+                            } finally {
+                                sh 'rm -rf "$DOCKER_CONFIG"'
                             }
-                            if (!(gitCommit ==~ /^[0-9a-f]{7,40}$/)) {
-                                error("GIT_COMMIT is missing or invalid (got: ${gitCommit})")
-                            }
-                            env.FULL_IMAGE = "ghcr.io/${env.GHCR_USER.toLowerCase()}/eventpulse-ai-service:${gitCommit.take(7)}"
-                            echo "Pushing ${env.FULL_IMAGE}"
-                            sh 'echo "$GHCR_PASS" | docker login ghcr.io -u "$GHCR_USER" --password-stdin'
-                            dir('ai-service') {
-                                sh '''
-                                # Build context is ai-service/ (its own Dockerfile, uv.lock-pinned).
-                                docker build -t "$FULL_IMAGE" .
-                                docker push "$FULL_IMAGE"
-                                '''
-                            }
-                            sh 'docker logout ghcr.io'
                         }
                     }
                 }
@@ -233,14 +157,12 @@ spec:
                 branch 'main'
             }
             steps {
-                container('gitops') {
-                    withCredentials([usernamePassword(
-                        credentialsId: 'k3s-home-write',
-                        usernameVariable: 'GITOPS_USER',
-                        passwordVariable: 'GITOPS_TOKEN'
-                    )]) {
-                        sh 'sh scripts/update-k3s-home.sh ai-service'
-                    }
+                withCredentials([usernamePassword(
+                    credentialsId: 'k3s-home-write',
+                    usernameVariable: 'GITOPS_USER',
+                    passwordVariable: 'GITOPS_TOKEN'
+                )]) {
+                    sh 'sh scripts/update-k3s-home.sh ai-service'
                 }
             }
         }
