@@ -1,97 +1,18 @@
 // EventPulse frontend CI — modeled on dublin-bikes/frontend/Jenkinsfile.
-// Kubernetes cloud agent (Jenkins kubernetes-plugin injects the jnlp sidecar):
-//   - node:  install deps, lint, unit tests + coverage, production build, Playwright smoke.
+// Runs on the `docker-builder` node; each toolchain is a `docker run` container:
+//   - node:  install deps, lint, unit tests + coverage, production build.
+//   - playwright: Chromium smoke in the official image matching package-lock.json.
 //   - docker: on main, build & push ghcr.io/<user>/eventpulse-frontend:<short-sha>
 //     (same tagging as nightdeal: commit short SHA, no latest).
 //   - gitops: after a successful main image push, update k3s-home/main.
 //
-// Cluster assumptions: cloud name `kubernetes`, and a Docker-enabled node
-// exposing /var/run/docker.sock (needed only for the image-build stage).
+// Node requirements: Docker and git.
 pipeline {
-    agent {
-        kubernetes {
-            cloud 'kubernetes'
-            // Inherit the shared "ci-base" pod template: node selection (the ci-worker
-            // label) and topology spread constraints are maintained centrally there.
-            inheritFrom 'ci-base'
-            // merge() is essential: the plugin default override() would replace the
-            // parent spec wholesale, silently dropping the shared scheduling rules.
-            yamlMergeStrategy merge()
-            defaultContainer 'node'
-            // -----------------------------------------------------------------------------
-            // Pod definition. Three workload containers (node + docker + gitops); Jenkins injects jnlp.
-            //
-            // node container: npm ci, ESLint, Vitest unit tests (jsdom, no backend needed),
-            // production build, Playwright chromium smoke (installs OS deps on first run).
-            // docker container: docker:27-cli is Alpine and has /bin/sh; on main it
-            // talks to the host-node daemon through the mounted socket to build and
-            // push ghcr.io/<user>/eventpulse-frontend:<short-sha>.
-            // -----------------------------------------------------------------------------
-            yaml '''
-apiVersion: v1
-kind: Pod
-metadata:
-  labels:
-    jenkins/label: eventpulse-frontend-build
-spec:
-  containers:
-    - name: node
-      image: node:24-slim
-      command:
-        - sleep
-      args:
-        - "9999999"
-      tty: true
-      workingDir: /home/jenkins/agent
-      resources:
-        requests:
-          cpu: "500m"
-          memory: 2Gi
-        limits:
-          cpu: "2000m"
-          memory: 4Gi
-    - name: docker
-      image: docker:27-cli
-      command:
-        - sleep
-      args:
-        - "9999999"
-      tty: true
-      workingDir: /home/jenkins/agent
-      resources:
-        requests:
-          cpu: "100m"
-          memory: 128Mi
-        limits:
-          cpu: "500m"
-          memory: 256Mi
-      volumeMounts:
-        - mountPath: /var/run/docker.sock
-          name: docker-sock
-    - name: gitops
-      # Same Git tooling and credentials as nightdeal; no Docker socket needed.
-      image: alpine:3.22
-      command:
-        - sh
-        - -c
-      args:
-        - apk add --no-cache git ca-certificates && sleep 9999999
-      tty: true
-      workingDir: /home/jenkins/agent
-      resources:
-        requests:
-          cpu: "100m"
-          memory: 128Mi
-        limits:
-          cpu: "500m"
-          memory: 256Mi
-  volumes:
-    - name: docker-sock
-      hostPath:
-        path: /var/run/docker.sock
-'''
-        }
-    }
+    // Runs on the persistent Jenkins node labelled `docker-builder` (host Docker, no
+    // Kubernetes Pod). Tools come from pinned images via `docker run`: the workspace is
+    // mounted at the same path, and containers use the agent's uid/gid so cleanWs() can
+    // delete everything they write.
+    agent { label 'docker-builder' }
 
     options {
         skipDefaultCheckout()
@@ -104,6 +25,7 @@ spec:
 
     environment {
         CI = 'true'
+        NODE_IMAGE = 'node:24-slim'
     }
 
     stages {
@@ -133,29 +55,39 @@ spec:
             stages {
                 stage('2. Install & Lint') {
                     steps {
-                        container('node') {
-                            dir('frontend') {
-                                sh '''
-                                node --version
-                                npm --version
-                                npm ci
-                                npm run lint
-                                '''
-                            }
+                        dir('frontend') {
+                            sh '''
+                            docker run --rm --init \\
+                                --user "$(id -u):$(id -g)" \\
+                                --cpus 2 --memory 4g \\
+                                -v "$WORKSPACE:$WORKSPACE" -w "$PWD" \\
+                                -e HOME=/tmp -e CI \\
+                                --entrypoint sh "$NODE_IMAGE" -euc '
+                                    node --version
+                                    npm --version
+                                    npm ci
+                                    npm run lint
+                                '
+                            '''
                         }
                     }
                 }
 
                 stage('3. Unit Tests & Coverage') {
                     steps {
-                        container('node') {
-                            dir('frontend') {
-                                sh '''
-                                # Vitest jsdom unit tests with coverage (enforces the thresholds
-                                # configured in vite.config.ts). No backend or browser needed.
-                                npm run coverage
-                                '''
-                            }
+                        dir('frontend') {
+                            sh '''
+                            docker run --rm --init \\
+                                --user "$(id -u):$(id -g)" \\
+                                --cpus 2 --memory 4g \\
+                                -v "$WORKSPACE:$WORKSPACE" -w "$PWD" \\
+                                -e HOME=/tmp -e CI \\
+                                --entrypoint sh "$NODE_IMAGE" -euc '
+                                    # Vitest jsdom unit tests with coverage (enforces the thresholds
+                                    # configured in vite.config.ts). No backend or browser needed.
+                                    npm run coverage
+                                '
+                            '''
                         }
                     }
                     post {
@@ -167,29 +99,40 @@ spec:
 
                 stage('4. Build') {
                     steps {
-                        container('node') {
-                            dir('frontend') {
-                                sh '''
-                                # npm run build runs `tsc -b && vite build`.
-                                npm run build
-                                '''
-                            }
+                        dir('frontend') {
+                            sh '''
+                            docker run --rm --init \\
+                                --user "$(id -u):$(id -g)" \\
+                                --cpus 2 --memory 4g \\
+                                -v "$WORKSPACE:$WORKSPACE" -w "$PWD" \\
+                                -e HOME=/tmp -e CI \\
+                                --entrypoint sh "$NODE_IMAGE" -euc '
+                                    # npm run build runs `tsc -b && vite build`.
+                                    npm run build
+                                '
+                            '''
                         }
                     }
                 }
 
                 stage('5. Playwright Smoke') {
                     steps {
-                        container('node') {
-                            dir('frontend') {
-                                sh '''
-                                # Same gate as .github/workflows/ci.yml: Chromium against the
-                                # Vite dev server (no backend). --with-deps installs the OS
-                                # libraries node:24-slim does not ship.
-                                npx playwright install --with-deps chromium
-                                npm run e2e
-                                '''
-                            }
+                        dir('frontend') {
+                            sh '''
+                            # Same gate as .github/workflows/ci.yml: Chromium against the Vite dev
+                            # server (no backend). The official image ships the browser and its OS
+                            # libraries, so no root / apt is needed; its tag must equal the installed
+                            # @playwright/test version, hence it is read from node_modules.
+                            pw_version=$(docker run --rm -v "$WORKSPACE:$WORKSPACE:ro" -w "$PWD" "$NODE_IMAGE" \\
+                                node -p "require(\\"@playwright/test/package.json\\").version")
+                            echo "Playwright $pw_version"
+                            docker run --rm --init --ipc=host \\
+                                --user "$(id -u):$(id -g)" \\
+                                --cpus 2 --memory 4g \\
+                                -v "$WORKSPACE:$WORKSPACE" -w "$PWD" \\
+                                -e HOME=/tmp -e CI \\
+                                --entrypoint npm "mcr.microsoft.com/playwright:v${pw_version}-noble" run e2e
+                            '''
                         }
                     }
                     post {
@@ -207,31 +150,36 @@ spec:
                 branch 'main'
             }
             steps {
-                container('docker') {
-                    script {
-                        // Shared with nightdeal / vimpaste: usernamePassword `ghcr-token`
-                        // (GitHub user + classic PAT with write:packages). Tag is the
-                        // commit short SHA — immutable, no `latest`.
-                        withCredentials([usernamePassword(credentialsId: 'ghcr-token', usernameVariable: 'GHCR_USER', passwordVariable: 'GHCR_PASS')]) {
-                            // env.GIT_COMMIT can be empty (not auto-defined in Pipeline
-                            // jobs, and lost on stage re-run after a restart); fall back
-                            // to the revision that was actually checked out in stage 1.
-                            def gitCommit = (env.GIT_COMMIT ?: '').trim()
-                            if (!(gitCommit ==~ /^[0-9a-f]{7,40}$/)) {
-                                gitCommit = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                script {
+                    // Shared with nightdeal / vimpaste: usernamePassword `ghcr-token`
+                    // (GitHub user + classic PAT with write:packages). Tag is the
+                    // commit short SHA — immutable, no `latest`.
+                    withCredentials([usernamePassword(credentialsId: 'ghcr-token', usernameVariable: 'GHCR_USER', passwordVariable: 'GHCR_PASS')]) {
+                        // env.GIT_COMMIT can be empty (not auto-defined in Pipeline
+                        // jobs, and lost on stage re-run after a restart); fall back
+                        // to the revision that was actually checked out in stage 1.
+                        def gitCommit = (env.GIT_COMMIT ?: '').trim()
+                        if (!(gitCommit ==~ /^[0-9a-f]{7,40}$/)) {
+                            gitCommit = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                        }
+                        if (!(gitCommit ==~ /^[0-9a-f]{7,40}$/)) {
+                            error("GIT_COMMIT is missing or invalid (got: ${gitCommit})")
+                        }
+                        env.FULL_IMAGE = "ghcr.io/${env.GHCR_USER.toLowerCase()}/eventpulse-frontend:${gitCommit.take(7)}"
+                        echo "Pushing ${env.FULL_IMAGE}"
+                        // The node is persistent: keep the registry login out of ~/.docker and
+                        // outside the workspace (build context), and always delete it.
+                        withEnv(["DOCKER_CONFIG=${env.WORKSPACE_TMP}/docker-config"]) {
+                            try {
+                                sh 'mkdir -p "$DOCKER_CONFIG" && echo "$GHCR_PASS" | docker login ghcr.io -u "$GHCR_USER" --password-stdin'
+                                sh '''
+                                # Build context is the repo root (matches docker-compose.yml).
+                                docker build -f deploy/frontend/Dockerfile -t "$FULL_IMAGE" .
+                                docker push "$FULL_IMAGE"
+                                '''
+                            } finally {
+                                sh 'rm -rf "$DOCKER_CONFIG"'
                             }
-                            if (!(gitCommit ==~ /^[0-9a-f]{7,40}$/)) {
-                                error("GIT_COMMIT is missing or invalid (got: ${gitCommit})")
-                            }
-                            env.FULL_IMAGE = "ghcr.io/${env.GHCR_USER.toLowerCase()}/eventpulse-frontend:${gitCommit.take(7)}"
-                            echo "Pushing ${env.FULL_IMAGE}"
-                            sh 'echo "$GHCR_PASS" | docker login ghcr.io -u "$GHCR_USER" --password-stdin'
-                            sh '''
-                            # Build context is the repo root (matches docker-compose.yml).
-                            docker build -f deploy/frontend/Dockerfile -t "$FULL_IMAGE" .
-                            docker push "$FULL_IMAGE"
-                            '''
-                            sh 'docker logout ghcr.io'
                         }
                     }
                 }
@@ -243,14 +191,12 @@ spec:
                 branch 'main'
             }
             steps {
-                container('gitops') {
-                    withCredentials([usernamePassword(
-                        credentialsId: 'k3s-home-write',
-                        usernameVariable: 'GITOPS_USER',
-                        passwordVariable: 'GITOPS_TOKEN'
-                    )]) {
-                        sh 'sh scripts/update-k3s-home.sh frontend'
-                    }
+                withCredentials([usernamePassword(
+                    credentialsId: 'k3s-home-write',
+                    usernameVariable: 'GITOPS_USER',
+                    passwordVariable: 'GITOPS_TOKEN'
+                )]) {
+                    sh 'sh scripts/update-k3s-home.sh frontend'
                 }
             }
         }

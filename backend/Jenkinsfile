@@ -1,5 +1,5 @@
 // EventPulse backend CI — modeled on dublin-bikes/backend/Jenkinsfile.
-// Kubernetes cloud agent (the plugin supplies jnlp's default image and connection args):
+// Runs on the `docker-builder` node; each toolchain is a `docker run` container:
 //   - maven: static analysis (Checkstyle at validate + SpotBugs at verify, both bound
 //     into the lifecycle by backend/pom.xml), tests (unit + Testcontainers ITs),
 //     coverage and packaging in one verify invocation.
@@ -7,151 +7,14 @@
 //     (same tagging as nightdeal: commit short SHA, no latest).
 //   - gitops: after a successful main image push, update k3s-home/main.
 //
-// Cluster assumptions: cloud name `kubernetes`, writable node-local cache storage,
-// and a Docker-enabled node exposing /var/run/docker.sock (not plain containerd).
+// Node requirements: Docker and git. The Maven repository is cached in the agent
+// user's home (~/.cache/jenkins-maven) and survives builds.
 pipeline {
-    agent {
-        kubernetes {
-            cloud 'kubernetes'
-            // Inherit the standalone "ci-maven-base" pod template: it centrally owns
-            // node selection, topology spread, and the Maven anti-affinity (at most
-            // one maven-build pod per node; queue when all eligible nodes are busy).
-            // It does not inherit ci-base.
-            //
-            // All scheduling lives in the parent because the plugin's yaml merge()
-            // only handles a whitelist of spec fields — affinity and
-            // topologySpreadConstraints declared in the child template are silently
-            // dropped (PodTemplateUtils.combine does not process them; JENKINS-64787).
-            // The inline podAntiAffinity previously declared here was removed for
-            // that reason and is maintained by ci-maven-base.
-            inheritFrom 'ci-maven-base'
-            // merge() is essential: the plugin default override() would replace the
-            // parent spec wholesale, silently dropping the shared scheduling rules.
-            yamlMergeStrategy merge()
-            defaultContainer 'maven'
-            // -----------------------------------------------------------------------------
-            // Three workload containers (maven + docker + gitops), plus a resource-bounded jnlp.
-            //
-            // maven container (image has JDK 21 + Maven):
-            //   - TESTCONTAINERS_HOST_OVERRIDE: the BookingConcurrencyIT uses Testcontainers.
-            //     Testcontainers assumes localhost, but the daemon socket is mounted from the
-            //     host node and the Pod has its own network namespace — localhost would be the
-            //     Pod itself. status.hostIP (Downward API) tells it to reach back via the node.
-            //   - TESTCONTAINERS_RYUK_DISABLED: Ryuk needs --privileged, which restricted
-            //     clusters usually cannot pull off; falls back to JVM shutdown hooks, and
-            //     post { always } removes leftover postgres:18-alpine Testcontainers.
-            //   - Mounted volumes: node-local persistent Maven cache shared by Java jobs,
-            //     and the host-node Docker socket for Testcontainers.
-            //
-            // docker container (docker:27-cli is Alpine and has /bin/sh):
-            //   - on main, builds and pushes the backend image to GHCR.
-            // -----------------------------------------------------------------------------
-            yaml '''
-apiVersion: v1
-kind: Pod
-metadata:
-  labels:
-    jenkins/label: eventpulse-backend-build
-    ci.kaiwen.dev/workload: maven-build
-spec:
-  # Scheduling (nodeSelector, topologySpreadConstraints, podAntiAffinity) is owned
-  # by the ci-maven-base parent template: merge() silently drops affinity /
-  # topologySpreadConstraints declared in the child (JENKINS-64787), so they would
-  # be ineffective here. The ci.kaiwen.dev/workload label stays: labels merge
-  # correctly and it is what the parent anti-affinity labelSelector matches on.
-  containers:
-    - name: maven
-      image: maven:3.9-eclipse-temurin-21
-      command:
-        - sleep
-      args:
-        - "9999999"
-      tty: true
-      workingDir: /home/jenkins/agent
-      resources:
-        requests:
-          cpu: "500m"
-          memory: 2Gi
-        limits:
-          cpu: "2000m"
-          memory: 4Gi
-      env:
-        # Tell Testcontainers which address to use to reach the containers it spawns.
-        # The daemon runs on the host node (socket mount), the Pod has its own network
-        # namespace, so localhost would resolve to the Pod, not the node.
-        - name: TESTCONTAINERS_HOST_OVERRIDE
-          valueFrom:
-            fieldRef:
-              fieldPath: status.hostIP
-        # Ryuk cannot run in restricted clusters (needs --privileged); the JVM shutdown
-        # hook cleans up instead, post { always } is the safety net.
-        - name: TESTCONTAINERS_RYUK_DISABLED
-          value: "true"
-      volumeMounts:
-        # Keep dependency resolution and JAR reads off NFS. The Maven image runs as root.
-        # All jobs sharing this repository must use the same cross-process lock settings.
-        - mountPath: /var/cache/maven/repository
-          name: maven-repo
-        # Host-node Docker socket: Testcontainers needs it to run the PostgreSQL container.
-        - mountPath: /var/run/docker.sock
-          name: docker-sock
-    - name: docker
-      image: docker:27-cli
-      command:
-        - sleep
-      args:
-        - "9999999"
-      tty: true
-      workingDir: /home/jenkins/agent
-      # Bounds the CLI only, not sibling containers/builds created through the host socket.
-      resources:
-        requests:
-          cpu: "100m"
-          memory: 128Mi
-        limits:
-          cpu: "500m"
-          memory: 256Mi
-      volumeMounts:
-        - mountPath: /var/run/docker.sock
-          name: docker-sock
-    - name: gitops
-      # Same Git tooling and credentials as nightdeal; no Docker socket needed.
-      image: alpine:3.22
-      command:
-        - sh
-        - -c
-      args:
-        - apk add --no-cache git ca-certificates && sleep 9999999
-      tty: true
-      workingDir: /home/jenkins/agent
-      resources:
-        requests:
-          cpu: "100m"
-          memory: 128Mi
-        limits:
-          cpu: "500m"
-          memory: 256Mi
-    # Keep the plugin's default image/connection args; bound the injected agent as well.
-    - name: jnlp
-      resources:
-        requests:
-          cpu: "100m"
-          memory: 256Mi
-        limits:
-          cpu: "500m"
-          memory: 512Mi
-  volumes:
-    # Survives Pod deletion; each node warms its own cache on first use.
-    - name: maven-repo
-      hostPath:
-        path: /var/cache/jenkins/maven/repository
-        type: DirectoryOrCreate
-    - name: docker-sock
-      hostPath:
-        path: /var/run/docker.sock
-'''
-        }
-    }
+    // Runs on the persistent Jenkins node labelled `docker-builder` (host Docker, no
+    // Kubernetes Pod). Tools come from pinned images via `docker run`: the workspace is
+    // mounted at the same path, and containers use the agent's uid/gid so cleanWs() can
+    // delete everything they write.
+    agent { label 'docker-builder' }
 
     options {
         skipDefaultCheckout()
@@ -165,6 +28,7 @@ spec:
 
     environment {
         CI = 'true'
+        MAVEN_IMAGE = 'maven:3.9-eclipse-temurin-21'
     }
 
     stages {
@@ -199,46 +63,57 @@ spec:
                         SQL_LOG_LEVEL = 'WARN'
                     }
                     steps {
-                        container('maven') {
-                            dir('backend') {
-                            // One lifecycle runs: Checkstyle（validate 阶段最先跑，风格
-                            // 问题不用等 Testcontainers 起容器才暴露）→ unit/IT tests →
-                            // coverage report → packaging → coverage gate → SpotBugs
-                            // (verify 阶段末尾，超阈值即失败)。两个静态分析门禁都由
-                            // backend/pom.xml 绑定进生命周期，与本地 mvn verify、
-                            // GitHub Actions backend job 共用同一套规则。
-                                sh '''
-                                set -eu
-                                java -version
-                                maven_repo="/var/cache/maven/repository"
-                                mkdir -p "$maven_repo"
-                                echo "Maven repository: $maven_repo (node-local, shared across Java jobs)"
-                                started_at=$(date +%s)
-                                trap 'echo "Maven verify elapsed: $(($(date +%s) - started_at))s"' EXIT
-                                # Every writer must use file-lock + file-gav so downloads
-                                # and metadata updates are coordinated across Maven JVMs.
-                                mvn -B -ntp -Dmaven.repo.local="$maven_repo" \\
-                                    -Daether.syncContext.named.factory=file-lock \\
-                                    -Daether.syncContext.named.nameMapper=file-gav \\
-                                    -Dmaven.test.redirectTestOutputToFile=true \\
-                                    -DenableOutErrElements=false verify
-                                '''
-                            }
+                        dir('backend') {
+                        // One lifecycle runs: Checkstyle（validate 阶段最先跑，风格
+                        // 问题不用等 Testcontainers 起容器才暴露）→ unit/IT tests →
+                        // coverage report → packaging → coverage gate → SpotBugs
+                        // (verify 阶段末尾，超阈值即失败)。两个静态分析门禁都由
+                        // backend/pom.xml 绑定进生命周期，与本地 mvn verify、
+                        // GitHub Actions backend job 共用同一套规则。
+                            // Testcontainers starts sibling containers through the host socket. Host
+                            // networking makes their published ports reachable on localhost. Ryuk stays
+                            // disabled; post { always } removes leftovers. user.home must be explicit:
+                            // the agent uid has no passwd entry in the image.
+                            sh '''
+                            set -eu
+                            maven_repo="$HOME/.cache/jenkins-maven/repository"
+                            mkdir -p "$maven_repo"
+                            echo "Maven repository: $maven_repo (persistent on this node)"
+                            started_at=$(date +%s)
+                            trap 'echo "Maven verify elapsed: $(($(date +%s) - started_at))s"' EXIT
+                            docker run --rm --init --network host \\
+                                --user "$(id -u):$(id -g)" --group-add "$(stat -c %g /var/run/docker.sock)" \\
+                                --cpus 2 --memory 4g \\
+                                -v "$WORKSPACE:$WORKSPACE" -w "$PWD" \\
+                                -v "$maven_repo:/var/cache/maven/repository" \\
+                                -v /var/run/docker.sock:/var/run/docker.sock \\
+                                -e HOME=/tmp -e JAVA_TOOL_OPTIONS=-Duser.home=/tmp \\
+                                -e CI -e SQL_LOG_LEVEL \\
+                                -e TESTCONTAINERS_HOST_OVERRIDE=localhost -e TESTCONTAINERS_RYUK_DISABLED=true \\
+                                --entrypoint sh "$MAVEN_IMAGE" -euc '
+                                    java -version
+                                    # Every writer must use file-lock + file-gav so downloads
+                                    # and metadata updates are coordinated across Maven JVMs.
+                                    mvn -B -ntp -Dmaven.repo.local=/var/cache/maven/repository \\
+                                        -Daether.syncContext.named.factory=file-lock \\
+                                        -Daether.syncContext.named.nameMapper=file-gav \\
+                                        -Dmaven.test.redirectTestOutputToFile=true \\
+                                        -DenableOutErrElements=false verify
+                                '
+                            '''
                         }
                     }
                     post {
                         always {
                             // Archive before publishing JUnit, even when tests/coverage fail.
                             // Detailed test output stays downloadable instead of flooding the UI.
-                            container('maven') {
-                                dir('backend') {
-                                    sh '''
-                                    if [ -d target/surefire-reports ]; then
-                                        tar -czf target/backend-test-logs.tar.gz -C target surefire-reports
-                                        echo "Detailed test logs: backend/target/backend-test-logs.tar.gz (build artifacts)"
-                                    fi
-                                    '''
-                                }
+                            dir('backend') {
+                                sh '''
+                                if [ -d target/surefire-reports ]; then
+                                    tar -czf target/backend-test-logs.tar.gz -C target surefire-reports
+                                    echo "Detailed test logs: backend/target/backend-test-logs.tar.gz (build artifacts)"
+                                fi
+                                '''
                             }
                             archiveArtifacts artifacts: 'backend/target/backend-test-logs.tar.gz', allowEmptyArchive: true
                             // 静态分析报告：checkstyle 与 spotbugs 失败时可直接下载定位。
@@ -278,33 +153,38 @@ spec:
                 branch 'main'
             }
             steps {
-                container('docker') {
-                    script {
-                        // Shared with nightdeal / vimpaste: usernamePassword `ghcr-token`
-                        // (GitHub user + classic PAT with write:packages). Tag is the
-                        // commit short SHA — immutable, no `latest`.
-                        withCredentials([usernamePassword(credentialsId: 'ghcr-token', usernameVariable: 'GHCR_USER', passwordVariable: 'GHCR_PASS')]) {
-                            // env.GIT_COMMIT can be empty (not auto-defined in Pipeline
-                            // jobs, and lost on stage re-run after a restart); fall back
-                            // to the revision that was actually checked out in stage 1.
-                            def gitCommit = (env.GIT_COMMIT ?: '').trim()
-                            if (!(gitCommit ==~ /^[0-9a-f]{7,40}$/)) {
-                                gitCommit = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                script {
+                    // Shared with nightdeal / vimpaste: usernamePassword `ghcr-token`
+                    // (GitHub user + classic PAT with write:packages). Tag is the
+                    // commit short SHA — immutable, no `latest`.
+                    withCredentials([usernamePassword(credentialsId: 'ghcr-token', usernameVariable: 'GHCR_USER', passwordVariable: 'GHCR_PASS')]) {
+                        // env.GIT_COMMIT can be empty (not auto-defined in Pipeline
+                        // jobs, and lost on stage re-run after a restart); fall back
+                        // to the revision that was actually checked out in stage 1.
+                        def gitCommit = (env.GIT_COMMIT ?: '').trim()
+                        if (!(gitCommit ==~ /^[0-9a-f]{7,40}$/)) {
+                            gitCommit = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                        }
+                        if (!(gitCommit ==~ /^[0-9a-f]{7,40}$/)) {
+                            error("GIT_COMMIT is missing or invalid (got: ${gitCommit})")
+                        }
+                        env.FULL_IMAGE = "ghcr.io/${env.GHCR_USER.toLowerCase()}/eventpulse-backend:${gitCommit.take(7)}"
+                        echo "Pushing ${env.FULL_IMAGE}"
+                        // The node is persistent: keep the registry login out of ~/.docker and
+                        // outside the workspace (build context), and always delete it.
+                        withEnv(["DOCKER_CONFIG=${env.WORKSPACE_TMP}/docker-config"]) {
+                            try {
+                                sh 'mkdir -p "$DOCKER_CONFIG" && echo "$GHCR_PASS" | docker login ghcr.io -u "$GHCR_USER" --password-stdin'
+                                dir('backend') {
+                                    sh '''
+                                    # Build context is backend/ (matches docker-compose.yml).
+                                    docker build -f ../deploy/backend/Dockerfile -t "$FULL_IMAGE" .
+                                    docker push "$FULL_IMAGE"
+                                    '''
+                                }
+                            } finally {
+                                sh 'rm -rf "$DOCKER_CONFIG"'
                             }
-                            if (!(gitCommit ==~ /^[0-9a-f]{7,40}$/)) {
-                                error("GIT_COMMIT is missing or invalid (got: ${gitCommit})")
-                            }
-                            env.FULL_IMAGE = "ghcr.io/${env.GHCR_USER.toLowerCase()}/eventpulse-backend:${gitCommit.take(7)}"
-                            echo "Pushing ${env.FULL_IMAGE}"
-                            sh 'echo "$GHCR_PASS" | docker login ghcr.io -u "$GHCR_USER" --password-stdin'
-                            dir('backend') {
-                                sh '''
-                                # Build context is backend/ (matches docker-compose.yml).
-                                docker build -f ../deploy/backend/Dockerfile -t "$FULL_IMAGE" .
-                                docker push "$FULL_IMAGE"
-                                '''
-                            }
-                            sh 'docker logout ghcr.io'
                         }
                     }
                 }
@@ -316,14 +196,12 @@ spec:
                 branch 'main'
             }
             steps {
-                container('gitops') {
-                    withCredentials([usernamePassword(
-                        credentialsId: 'k3s-home-write',
-                        usernameVariable: 'GITOPS_USER',
-                        passwordVariable: 'GITOPS_TOKEN'
-                    )]) {
-                        sh 'sh scripts/update-k3s-home.sh backend'
-                    }
+                withCredentials([usernamePassword(
+                    credentialsId: 'k3s-home-write',
+                    usernameVariable: 'GITOPS_USER',
+                    passwordVariable: 'GITOPS_TOKEN'
+                )]) {
+                    sh 'sh scripts/update-k3s-home.sh backend'
                 }
             }
         }
@@ -336,19 +214,17 @@ spec:
             // Testcontainers container on a shared node.
             script {
                 try {
-                    container('docker') {
-                        sh '''
-                            echo "Cleaning up leftover Testcontainers PostgreSQL containers"
-                            stray=$(docker ps -aq \
-                                --filter "label=org.testcontainers=true" \
-                                --filter "ancestor=postgres:18-alpine" || true)
-                            if [ -n "$stray" ]; then
-                                docker rm -f $stray || true
-                            else
-                                echo "No stray containers found"
-                            fi
-                        '''
-                    }
+                    sh '''
+                        echo "Cleaning up leftover Testcontainers PostgreSQL containers"
+                        stray=$(docker ps -aq \
+                            --filter "label=org.testcontainers=true" \
+                            --filter "ancestor=postgres:18-alpine" || true)
+                        if [ -n "$stray" ]; then
+                            docker rm -f $stray || true
+                        else
+                            echo "No stray containers found"
+                        fi
+                    '''
                 } catch (err) {
                     echo "Testcontainers cleanup skipped: ${err}"
                 }
